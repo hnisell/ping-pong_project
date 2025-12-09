@@ -1,0 +1,203 @@
+
+from PySide6.QtWidgets import QApplication, QWidget, QPushButton
+from PySide6.QtGui import QPainter, QColor, QFont
+from PySide6.QtCore import QTimer, Qt, QUrl
+from PySide6.QtMultimedia import QSoundEffect
+import random
+import os
+
+
+class Paddle:
+    def __init__(self, x, y, color, w=10, h=80, speed=8):
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+        self.speed = speed
+        self.color = color
+
+    def move_up(self, height):
+        if self.y - self.speed >= 0:
+            self.y -= self.speed
+
+    def move_down(self, height):
+        if self.y + self.h + self.speed <= height:
+            self.y += self.speed
+
+
+class Ball:
+    def __init__(self, x, y, size=15, base_speed=2, color=None):
+        self.x = x
+        self.y = y
+        self.size = size
+        self.vx = base_speed
+        self.vy = base_speed
+        self.color = color if color else self.random_color()
+        self.trail = []
+
+    def move(self):
+        self.x += self.vx
+        self.y += self.vy
+
+        # хвост
+        self.trail.append((self.x, self.y))
+        if len(self.trail) > 15:
+            self.trail.pop(0)
+
+    @staticmethod
+    def random_color():
+        return QColor(random.randint(50, 255),
+                      random.randint(50, 255),
+                      random.randint(50, 255))
+
+
+class Game(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Пинг-понг")
+        self.resize(600, 400)
+
+        self.left = Paddle(20, 150, QColor(255, 50, 50))
+        self.right = Paddle(570, 150, QColor(50, 100, 255))
+
+        self.ball = Ball(300, 200)
+
+        self.score_left = 0
+        self.score_right = 0
+        self.round_speed_bonus = 0
+        self.keys_pressed = set()
+        self.is_round_active = False
+
+        # кнопка "заново"
+        self.btn_reset = QPushButton("заново", self)
+        self.btn_reset.setGeometry(250, 10, 100, 30)
+        self.btn_reset.clicked.connect(self.reset_game)
+
+        # звук гола
+        self.goal_sound = QSoundEffect()
+        sound_path = os.path.join(os.getcwd(), "mixkit-fairy-glitter-867.wav")
+        self.goal_sound.setSource(QUrl.fromLocalFile(sound_path))
+        self.goal_sound.setVolume(0.5)
+
+        # таймер
+        self.timer = QTimer()
+        self.timer.timeout.connect(self.update_game)
+        self.timer.start(16)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(255, 255, 255))
+
+        # ракетки
+        painter.setBrush(self.left.color)
+        painter.drawRect(self.left.x, self.left.y, self.left.w, self.left.h)
+        painter.setBrush(self.right.color)
+        painter.drawRect(self.right.x, self.right.y, self.right.w, self.right.h)
+
+        # хвост мяча
+        for i, (tx, ty) in enumerate(self.ball.trail):
+            alpha = int(200 * (i / len(self.ball.trail)))
+            painter.setBrush(QColor(self.ball.color.red(),
+                                    self.ball.color.green(),
+                                    self.ball.color.blue(),
+                                    alpha))
+            painter.drawEllipse(tx, ty, self.ball.size, self.ball.size)
+
+        # сам мяч
+        painter.setBrush(self.ball.color)
+        painter.drawEllipse(self.ball.x, self.ball.y, self.ball.size, self.ball.size)
+
+        # счет
+        painter.setPen(QColor(0, 0, 0))
+        painter.setFont(QFont("Arial", 20))
+        painter.drawText(self.width()//4, 60, f"{self.score_left}")
+        painter.drawText(self.width()*3//4, 60, f"{self.score_right}")
+
+        if not self.is_round_active:
+            painter.drawText(self.width()//2 - 120, self.height()//2,
+                             "нажми, чтобы начать раунд")
+
+    def keyPressEvent(self, event):
+        self.keys_pressed.add(event.key())
+
+    def keyReleaseEvent(self, event):
+        self.keys_pressed.discard(event.key())
+
+    def mousePressEvent(self, event):
+        if not self.is_round_active:
+            self.is_round_active = True
+
+    def update_game(self):
+        if not self.is_round_active:
+            self.update()
+            return
+
+        # управление ракетками
+        if Qt.Key_Left in self.keys_pressed:
+            self.left.move_down(self.height())
+        if Qt.Key_Right in self.keys_pressed:
+            self.left.move_up(self.height())
+
+        if Qt.Key_Up in self.keys_pressed:
+            self.right.move_up(self.height())
+        if Qt.Key_Down in self.keys_pressed:
+            self.right.move_down(self.height())
+
+        self.ball.move()
+
+        # отскок от верх/низ
+        if self.ball.y <= 0 or self.ball.y + self.ball.size >= self.height():
+            self.ball.vy *= -1
+
+        # отскок от левой ракетки
+        if (self.ball.vx < 0
+            and self.ball.x <= self.left.x + self.left.w
+            and self.left.y <= self.ball.y + self.ball.size/2 <= self.left.y + self.left.h):
+            self.ball.vx *= -1
+
+        # отскок от правой ракетки
+        if (self.ball.vx > 0
+            and self.ball.x + self.ball.size >= self.right.x
+            and self.right.y <= self.ball.y + self.ball.size/2 <= self.right.y + self.right.h):
+            self.ball.vx *= -1
+
+        # гол
+        if self.ball.x < 0:
+            self.score_right += 1
+            self.end_round()
+        elif self.ball.x > self.width():
+            self.score_left += 1
+            self.end_round()
+
+        self.update()
+
+    def end_round(self):
+        self.is_round_active = False
+        self.round_speed_bonus += 0.2
+        self.goal_sound.play()
+        self.reset_ball()
+
+    def reset_ball(self):
+        speed = 2 + self.round_speed_bonus
+        self.ball = Ball(
+            self.width()//2,
+            self.height()//2,
+            base_speed=speed,
+            color=Ball.random_color()
+        )
+        self.ball.vx *= -1
+
+    def reset_game(self):
+        self.score_left = 0
+        self.score_right = 0
+        self.round_speed_bonus = 0
+        self.is_round_active = False
+        self.reset_ball()
+
+
+app = QApplication([])
+window = Game()
+window.show()
+app.exec()
+
+# python /Users/liza/Desktop/ppingpong/ping
